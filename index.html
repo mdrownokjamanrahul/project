@@ -1,0 +1,1569 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Red Crescent - Distribution Management System</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@300;400;500;600;700&display=swap');
+        body { font-family: 'Noto Sans Bengali', sans-serif; }
+        .fingerprint-animation {
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        .gradient-bg {
+            background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getFirestore, collection, addDoc, getDocs, doc, updateDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+        
+        const firebaseConfig = {
+            apiKey: "AIzaSyAy40IGm3OSFAfhma2urxRV1D4QZoCMLlk",
+            authDomain: "redcresent-evant.firebaseapp.com",
+            databaseURL: "https://redcresent-evant-default-rtdb.firebaseio.com",
+            projectId: "redcresent-evant",
+            storageBucket: "redcresent-evant.firebasestorage.app",
+            messagingSenderId: "701657797905",
+            appId: "1:701657797905:web:a519a3e951629d72f668b0",
+            measurementId: "G-M8SWHZHPPH"
+        };
+        
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        
+        // Make Firebase available globally
+        window.db = db;
+        window.firestore = { collection, addDoc, getDocs, doc, updateDoc, query, where, orderBy };
+    </script>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        // Utility Functions
+        const generateTokenNumber = () => {
+            return 'TKN-' + Date.now().toString().slice(-8) + Math.random().toString(36).substr(2, 4).toUpperCase();
+        };
+
+        const exportToCSV = (data, filename) => {
+            if (!data || data.length === 0) {
+                alert('কোন ডেটা নেই!');
+                return;
+            }
+            
+            const headers = Object.keys(data[0]).join(',');
+            const csvContent = [headers, ...data.map(row => Object.values(row).join(','))].join('\n');
+            
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = filename;
+            link.click();
+        };
+
+        const printData = (content) => {
+            const printWindow = window.open('', '_blank');
+            printWindow.document.write(`
+                <html>
+                <head>
+                    <title>রিপোর্ট প্রিন্ট</title>
+                    <style>
+                        body { font-family: 'Noto Sans Bengali', Arial, sans-serif; margin: 20px; }
+                        table { border-collapse: collapse; width: 100%; }
+                        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+                        th { background-color: #f2f2f2; }
+                        .header { text-align: center; margin-bottom: 20px; }
+                    </style>
+                </head>
+                <body>
+                    <div class="header">
+                        <h1>🌙 Red Crescent Bangladesh</h1>
+                        <h2>বিতরণ রিপোর্ট</h2>
+                        <p>প্রিন্ট তারিখ: ${new Date().toLocaleDateString('bn-BD')}</p>
+                    </div>
+                    ${content}
+                </body>
+                </html>
+            `);
+            printWindow.document.close();
+            printWindow.print();
+        };
+
+        // Direct USB Fingerprint Scanner Integration using WebHID API
+        const FingerprintScanner = ({ onScan, isScanning }) => {
+            const [scannerStatus, setScannerStatus] = useState('Checking...');
+            const [hidDevice, setHidDevice] = useState(null);
+            
+            useEffect(() => {
+                checkUSBSupport();
+            }, []);
+            
+            const checkUSBSupport = () => {
+                if ('hid' in navigator) {
+                    setScannerStatus('WebHID সাপোর্ট আছে - USB স্ক্যানার কানেক্ট করুন');
+                } else {
+                    setScannerStatus('Chrome/Edge ব্রাউজার দরকার WebHID এর জন্য');
+                }
+            };
+            
+            // USB Device Connect করার জন্য
+            const connectUSBScanner = async () => {
+                try {
+                    if (!('hid' in navigator)) {
+                        alert('আপনার ব্রাউজার WebHID সাপোর্ট করে না। Chrome বা Edge ব্যবহার করুন।');
+                        return;
+                    }
+                    
+                    // Request USB HID device (fingerprint scanners)
+                    const devices = await navigator.hid.requestDevice({
+                        filters: [
+                            // ZKTeco devices
+                            { vendorId: 0x1b55 },
+                            // Common fingerprint scanner vendors
+                            { vendorId: 0x2808 },
+                            { vendorId: 0x147e },
+                            { vendorId: 0x04f3 },
+                        ]
+                    });
+                    
+                    if (devices.length > 0) {
+                        const device = devices[0];
+                        await device.open();
+                        setHidDevice(device);
+                        setScannerStatus(`${device.productName} কানেক্ট হয়েছে`);
+                        
+                        // Listen for fingerprint data
+                        device.addEventListener('inputreport', handleFingerprintData);
+                    }
+                } catch (error) {
+                    console.error('USB connection error:', error);
+                    setScannerStatus('USB কানেকশন ব্যর্থ');
+                }
+            };
+            
+            // Fingerprint data receive করার জন্য
+            const handleFingerprintData = (event) => {
+                const { data } = event;
+                const fingerprintData = new Uint8Array(data.buffer);
+                
+                // Convert fingerprint data to unique ID
+                const fpId = btoa(String.fromCharCode.apply(null, fingerprintData.slice(0, 10)));
+                const uniqueId = `USB_${fpId.replace(/[^a-zA-Z0-9]/g, '').substring(0, 10)}`;
+                
+                onScan(uniqueId);
+                setScannerStatus('ফিঙ্গারপ্রিন্ট স্ক্যান সম্পন্ন!');
+            };
+            
+            // Manual scan trigger
+            const triggerScan = async () => {
+                try {
+                    if (!hidDevice) {
+                        alert('প্রথমে USB স্ক্যানার কানেক্ট করুন');
+                        return;
+                    }
+                    
+                    setScannerStatus('আঙুল রাখুন এবং অপেক্ষা করুন...');
+                    
+                    // Send scan command to device (device specific)
+                    const scanCommand = new Uint8Array([0x01, 0x02, 0x03]); // Example command
+                    await hidDevice.sendReport(0, scanCommand);
+                    
+                    // Wait for response or timeout after 30 seconds
+                    setTimeout(() => {
+                        if (scannerStatus.includes('অপেক্ষা')) {
+                            setScannerStatus('স্ক্যান টাইমআউট - আবার চেষ্টা করুন');
+                        }
+                    }, 30000);
+                    
+                } catch (error) {
+                    console.error('Scan trigger error:', error);
+                    setScannerStatus('স্ক্যান ট্রিগার ব্যর্থ');
+                }
+            };
+            
+            const handleDemoScan = () => {
+                const demoFingerprints = ['DEMO001', 'DEMO002', 'DEMO003', 'DEMO004'];
+                const randomFP = demoFingerprints[Math.floor(Math.random() * demoFingerprints.length)];
+                setTimeout(() => onScan(randomFP), 2000);
+            };
+
+            return (
+                <div className="bg-blue-50 p-6 rounded-lg border-2 border-dashed border-blue-300 text-center">
+                    <div className={`text-6xl mb-4 ${isScanning ? 'fingerprint-animation' : ''}`}>
+                        👆
+                    </div>
+                    <h3 className="text-lg font-semibold text-gray-700 mb-2">
+                        USB Fingerprint Scanner
+                    </h3>
+                    <div className="mb-3">
+                        <span className={`px-3 py-1 rounded-full text-sm ${
+                            scannerStatus.includes('কানেক্ট হয়েছে') 
+                                ? 'bg-green-100 text-green-700' 
+                                : scannerStatus.includes('WebHID সাপোর্ট আছে')
+                                ? 'bg-blue-100 text-blue-700'
+                                : 'bg-yellow-100 text-yellow-700'
+                        }`}>
+                            {scannerStatus}
+                        </span>
+                    </div>
+                    <div className="space-y-2">
+                        {!hidDevice ? (
+                            <button
+                                onClick={connectUSBScanner}
+                                className="w-full bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700"
+                            >
+                                USB ডিভাইস কানেক্ট করুন
+                            </button>
+                        ) : (
+                            <button
+                                onClick={triggerScan}
+                                disabled={isScanning}
+                                className="w-full bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50"
+                            >
+                                {isScanning ? 'স্ক্যান করা হচ্ছে...' : 'ফিঙ্গারপ্রিন্ট স্ক্যান করুন'}
+                            </button>
+                        )}
+                        <button
+                            onClick={handleDemoScan}
+                            disabled={isScanning}
+                            className="w-full bg-gray-500 text-white px-6 py-2 rounded-lg hover:bg-gray-600 disabled:opacity-50 text-sm"
+                        >
+                            Demo Mode (পরীক্ষার জন্য)
+                        </button>
+                    </div>
+                    
+                    {!('hid' in navigator) && (
+                        <div className="mt-4 p-3 bg-orange-100 rounded-lg">
+                            <p className="text-sm text-orange-800">
+                                <strong>নোট:</strong> USB ডিভাইস ব্যবহারের জন্য Chrome বা Edge ব্রাউজার দরকার
+                            </p>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // Registration Component
+        const Registration = ({ onBack }) => {
+            const [formData, setFormData] = useState({
+                serialNumber: '',
+                name: '',
+                fatherName: '',
+                phone: '',
+                nid: '',
+                fingerprint: '',
+                familyMembers: []
+            });
+            const [allUsers, setAllUsers] = useState([]);
+            const [isScanning, setIsScanning] = useState(false);
+            const [loading, setLoading] = useState(false);
+
+            useEffect(() => {
+                loadUsers();
+            }, []);
+
+            const loadUsers = async () => {
+                try {
+                    const querySnapshot = await window.firestore.getDocs(window.firestore.collection(window.db, 'bihari_users'));
+                    const users = [];
+                    querySnapshot.forEach((doc) => {
+                        users.push({ id: doc.id, ...doc.data() });
+                    });
+                    setAllUsers(users);
+                } catch (error) {
+                    console.error('Error loading users:', error);
+                }
+            };
+
+            const handleFingerprintScan = (fp) => {
+                setFormData(prev => ({ ...prev, fingerprint: fp }));
+                setIsScanning(false);
+            };
+
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                if (!formData.fingerprint) {
+                    alert('ফিঙ্গারপ্রিন্ট স্ক্যান করুন');
+                    return;
+                }
+                
+                setLoading(true);
+                try {
+                    await window.firestore.addDoc(window.firestore.collection(window.db, 'bihari_users'), {
+                        ...formData,
+                        createdAt: new Date().toISOString()
+                    });
+                    alert('সফলভাবে রেজিস্ট্রেশন হয়েছে!');
+                    setFormData({
+                        serialNumber: '',
+                        name: '',
+                        fatherName: '',
+                        phone: '',
+                        nid: '',
+                        fingerprint: '',
+                        familyMembers: []
+                    });
+                    loadUsers();
+                } catch (error) {
+                    console.error('Error adding user:', error);
+                    alert('রেজিস্ট্রেশনে সমস্যা হয়েছে');
+                }
+                setLoading(false);
+            };
+
+            const toggleFamilyMember = (userId) => {
+                setFormData(prev => ({
+                    ...prev,
+                    familyMembers: prev.familyMembers.includes(userId)
+                        ? prev.familyMembers.filter(id => id !== userId)
+                        : [...prev.familyMembers, userId]
+                }));
+            };
+
+            return (
+                <div className="max-w-4xl mx-auto">
+                    <div className="bg-white rounded-lg shadow-lg p-6">
+                        <div className="flex items-center justify-between mb-6">
+                            <h2 className="text-2xl font-bold text-gray-800">নতুন বিহারি রেজিস্ট্রেশন</h2>
+                            <button
+                                onClick={onBack}
+                                className="bg-gray-500 text-white px-4 py-2 rounded-lg hover:bg-gray-600"
+                            >
+                                ব্যাক
+                            </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                            <div>
+                                <form onSubmit={handleSubmit} className="space-y-4">
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                                            সিরিয়াল নম্বর (উপজেলা প্রদত্ত)
+                                        </label>
+                                        <input
+                                            type="text"
+                                            required
+                                            value={formData.serialNumber}
+                                            onChange={(e) => setFormData(prev => ({ ...prev, serialNumber: e.target.value }))}
+                                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">নাম</label>
+                                        <input
+                                            type="text"
+                                            required
+                                            value={formData.name}
+                                            onChange={(e) => setFormData(prev => ({ ...prev, name: e.target.value }))}
+                                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">পিতা/স্বামীর নাম</label>
+                                        <input
+                                            type="text"
+                                            required
+                                            value={formData.fatherName}
+                                            onChange={(e) => setFormData(prev => ({ ...prev, fatherName: e.target.value }))}
+                                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">ফোন নম্বর</label>
+                                        <input
+                                            type="tel"
+                                            required
+                                            value={formData.phone}
+                                            onChange={(e) => setFormData(prev => ({ ...prev, phone: e.target.value }))}
+                                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">NID নম্বর</label>
+                                        <input
+                                            type="text"
+                                            required
+                                            value={formData.nid}
+                                            onChange={(e) => setFormData(prev => ({ ...prev, nid: e.target.value }))}
+                                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
+                                        />
+                                    </div>
+
+                                    <div className="mb-4">
+                                        <FingerprintScanner
+                                            onScan={handleFingerprintScan}
+                                            isScanning={isScanning}
+                                        />
+                                        {formData.fingerprint && (
+                                            <div className="mt-2 p-2 bg-green-100 text-green-700 rounded">
+                                                ফিঙ্গারপ্রিন্ট স্ক্যান সম্পন্ন: {formData.fingerprint}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    <button
+                                        type="submit"
+                                        disabled={loading}
+                                        className="w-full bg-red-600 text-white py-3 px-4 rounded-lg hover:bg-red-700 disabled:opacity-50 font-semibold"
+                                    >
+                                        {loading ? 'রেজিস্ট্রেশন করা হচ্ছে...' : 'রেজিস্ট্রেশন করুন'}
+                                    </button>
+                                </form>
+                            </div>
+
+                            <div>
+                                <h3 className="text-lg font-semibold text-gray-800 mb-4">
+                                    এই ব্যক্তি আর কাদের জিনিস নিতে পারবে?
+                                </h3>
+                                <div className="max-h-96 overflow-y-auto border rounded-lg p-4 bg-gray-50">
+                                    {allUsers.length === 0 ? (
+                                        <p className="text-gray-500 text-center">কোন ব্যক্তি রেজিস্টার করা নেই</p>
+                                    ) : (
+                                        allUsers.map(user => (
+                                            <div key={user.id} className="flex items-center mb-2 p-2 hover:bg-white rounded">
+                                                <input
+                                                    type="checkbox"
+                                                    id={`family-${user.id}`}
+                                                    checked={formData.familyMembers.includes(user.id)}
+                                                    onChange={() => toggleFamilyMember(user.id)}
+                                                    className="mr-3 h-4 w-4 text-red-600 focus:ring-red-500"
+                                                />
+                                                <label htmlFor={`family-${user.id}`} className="flex-1 cursor-pointer">
+                                                    <div className="font-medium">{user.name}</div>
+                                                    <div className="text-sm text-gray-600">
+                                                        সিরিয়াল: {user.serialNumber} | ফোন: {user.phone}
+                                                    </div>
+                                                </label>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Event Management Component
+        const EventManagement = ({ onBack }) => {
+            const [events, setEvents] = useState([]);
+            const [showCreateForm, setShowCreateForm] = useState(false);
+            const [newEvent, setNewEvent] = useState({
+                name: '',
+                description: '',
+                date: '',
+                items: []
+            });
+            const [loading, setLoading] = useState(false);
+
+            useEffect(() => {
+                loadEvents();
+            }, []);
+
+            const loadEvents = async () => {
+                try {
+                    const querySnapshot = await window.firestore.getDocs(window.firestore.collection(window.db, 'events'));
+                    const eventsList = [];
+                    querySnapshot.forEach((doc) => {
+                        eventsList.push({ id: doc.id, ...doc.data() });
+                    });
+                    // Sort by createdAt in JavaScript instead
+                    eventsList.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+                    setEvents(eventsList);
+                } catch (error) {
+                    console.error('Error loading events:', error);
+                }
+            };
+
+            const handleCreateEvent = async (e) => {
+                e.preventDefault();
+                setLoading(true);
+                try {
+                    await window.firestore.addDoc(window.firestore.collection(window.db, 'events'), {
+                        ...newEvent,
+                        createdAt: new Date().toISOString(),
+                        status: 'active'
+                    });
+                    alert('নতুন ইভেন্ট তৈরি হয়েছে!');
+                    setShowCreateForm(false);
+                    setNewEvent({ name: '', description: '', date: '', items: [] });
+                    loadEvents();
+                } catch (error) {
+                    console.error('Error creating event:', error);
+                    alert('ইভেন্ট তৈরিতে সমস্যা হয়েছে');
+                }
+                setLoading(false);
+            };
+
+            const addItem = () => {
+                setNewEvent(prev => ({
+                    ...prev,
+                    items: [...prev.items, { name: '', quantity: '' }]
+                }));
+            };
+
+            const updateItem = (index, field, value) => {
+                setNewEvent(prev => ({
+                    ...prev,
+                    items: prev.items.map((item, i) => 
+                        i === index ? { ...item, [field]: value } : item
+                    )
+                }));
+            };
+
+            const removeItem = (index) => {
+                setNewEvent(prev => ({
+                    ...prev,
+                    items: prev.items.filter((_, i) => i !== index)
+                }));
+            };
+
+            const toggleEventStatus = async (eventId, currentStatus) => {
+                const newStatus = currentStatus === 'active' ? 'inactive' : 'active';
+                await window.firestore.updateDoc(window.firestore.doc(window.db, 'events', eventId), { status: newStatus });
+                loadEvents();
+            };
+
+            return (
+                <div className="max-w-6xl mx-auto">
+                    <div className="bg-white rounded-lg shadow-lg p-6">
+                        <div className="flex items-center justify-between mb-6">
+                            <h2 className="text-2xl font-bold text-gray-800">ইভেন্ট ব্যবস্থাপনা</h2>
+                            <div className="flex gap-3">
+                                <button
+                                    onClick={() => setShowCreateForm(true)}
+                                    className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700"
+                                >
+                                    নতুন ইভেন্ট
+                                </button>
+                                <button
+                                    onClick={onBack}
+                                    className="bg-gray-500 text-white px-4 py-2 rounded-lg hover:bg-gray-600"
+                                >
+                                    ব্যাক
+                                </button>
+                            </div>
+                        </div>
+
+                        {showCreateForm && (
+                            <div className="mb-8 p-6 bg-gray-50 rounded-lg border">
+                                <h3 className="text-lg font-semibold mb-4">নতুন ইভেন্ট তৈরি করুন</h3>
+                                <form onSubmit={handleCreateEvent} className="space-y-4">
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700 mb-2">
+                                                ইভেন্টের নাম
+                                            </label>
+                                            <input
+                                                type="text"
+                                                required
+                                                value={newEvent.name}
+                                                onChange={(e) => setNewEvent(prev => ({ ...prev, name: e.target.value }))}
+                                                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700 mb-2">
+                                                তারিখ
+                                            </label>
+                                            <input
+                                                type="date"
+                                                required
+                                                value={newEvent.date}
+                                                onChange={(e) => setNewEvent(prev => ({ ...prev, date: e.target.value }))}
+                                                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                                            বিবরণ
+                                        </label>
+                                        <textarea
+                                            value={newEvent.description}
+                                            onChange={(e) => setNewEvent(prev => ({ ...prev, description: e.target.value }))}
+                                            className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
+                                            rows="3"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <div className="flex items-center justify-between mb-3">
+                                            <label className="text-sm font-medium text-gray-700">
+                                                বিতরণ আইটেম
+                                            </label>
+                                            <button
+                                                type="button"
+                                                onClick={addItem}
+                                                className="bg-blue-500 text-white px-3 py-1 rounded text-sm hover:bg-blue-600"
+                                            >
+                                                আইটেম যোগ করুন
+                                            </button>
+                                        </div>
+                                        {newEvent.items.map((item, index) => (
+                                            <div key={index} className="grid grid-cols-5 gap-2 mb-2">
+                                                <input
+                                                    type="text"
+                                                    placeholder="আইটেমের নাম"
+                                                    value={item.name}
+                                                    onChange={(e) => updateItem(index, 'name', e.target.value)}
+                                                    className="col-span-3 p-2 border border-gray-300 rounded-lg"
+                                                />
+                                                <input
+                                                    type="text"
+                                                    placeholder="পরিমাণ"
+                                                    value={item.quantity}
+                                                    onChange={(e) => updateItem(index, 'quantity', e.target.value)}
+                                                    className="p-2 border border-gray-300 rounded-lg"
+                                                />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => removeItem(index)}
+                                                    className="bg-red-500 text-white px-2 py-1 rounded hover:bg-red-600"
+                                                >
+                                                    ✕
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    <div className="flex gap-3">
+                                        <button
+                                            type="submit"
+                                            disabled={loading}
+                                            className="bg-green-600 text-white py-2 px-4 rounded-lg hover:bg-green-700 disabled:opacity-50"
+                                        >
+                                            {loading ? 'তৈরি করা হচ্ছে...' : 'ইভেন্ট তৈরি করুন'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowCreateForm(false)}
+                                            className="bg-gray-500 text-white py-2 px-4 rounded-lg hover:bg-gray-600"
+                                        >
+                                            বাতিল
+                                        </button>
+                                    </div>
+                                </form>
+                            </div>
+                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                            {events.map(event => (
+                                <div key={event.id} className="bg-gray-50 p-6 rounded-lg border">
+                                    <h3 className="text-lg font-semibold text-gray-800 mb-2">{event.name}</h3>
+                                    <p className="text-sm text-gray-600 mb-2">তারিখ: {event.date}</p>
+                                    <p className="text-sm text-gray-600 mb-4">{event.description}</p>
+                                    
+                                    {event.items && event.items.length > 0 && (
+                                        <div className="mb-4">
+                                            <h4 className="text-sm font-semibold text-gray-700 mb-2">আইটেম:</h4>
+                                            <ul className="text-sm text-gray-600">
+                                                {event.items.map((item, index) => (
+                                                    <li key={index} className="flex justify-between">
+                                                        <span>{item.name}</span>
+                                                        <span>{item.quantity}</span>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    )}
+                                    
+                                    <div className="flex gap-2 items-center">
+                                        <span className={`px-2 py-1 text-xs rounded ${
+                                            event.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-700'
+                                        }`}>
+                                            {event.status === 'active' ? 'সক্রিয়' : 'নিষ্ক্রিয়'}
+                                        </span>
+                                        <button
+                                            onClick={() => toggleEventStatus(event.id, event.status)}
+                                            className={`px-3 py-1 text-xs rounded ${
+                                                event.status === 'active' 
+                                                    ? 'bg-red-500 text-white hover:bg-red-600' 
+                                                    : 'bg-green-500 text-white hover:bg-green-600'
+                                            }`}
+                                        >
+                                            {event.status === 'active' ? 'বন্ধ করুন' : 'চালু করুন'}
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Distribution Component
+        const Distribution = ({ onBack }) => {
+            const [events, setEvents] = useState([]);
+            const [selectedEvent, setSelectedEvent] = useState(null);
+            const [isScanning, setIsScanning] = useState(false);
+            const [scannedUser, setScannedUser] = useState(null);
+            const [allUsers, setAllUsers] = useState([]);
+            const [distributions, setDistributions] = useState([]);
+            const [availableCollectors, setAvailableCollectors] = useState([]);
+
+            useEffect(() => {
+                loadEvents();
+                loadUsers();
+            }, []);
+
+            useEffect(() => {
+                if (selectedEvent) {
+                    loadDistributions();
+                }
+            }, [selectedEvent]);
+
+            const loadEvents = async () => {
+                try {
+                    const querySnapshot = await window.firestore.getDocs(window.firestore.collection(window.db, 'events'));
+                    const eventsList = [];
+                    querySnapshot.forEach((doc) => {
+                        const eventData = { id: doc.id, ...doc.data() };
+                        if (eventData.status === 'active') {
+                            eventsList.push(eventData);
+                        }
+                    });
+                    setEvents(eventsList);
+                } catch (error) {
+                    console.error('Error loading events:', error);
+                }
+            };
+
+            const loadUsers = async () => {
+                try {
+                    const querySnapshot = await window.firestore.getDocs(window.firestore.collection(window.db, 'bihari_users'));
+                    const users = [];
+                    querySnapshot.forEach((doc) => {
+                        users.push({ id: doc.id, ...doc.data() });
+                    });
+                    setAllUsers(users);
+                } catch (error) {
+                    console.error('Error loading users:', error);
+                }
+            };
+
+            const loadDistributions = async () => {
+                try {
+                    const querySnapshot = await window.firestore.getDocs(
+                        window.firestore.query(
+                            window.firestore.collection(window.db, 'distributions'),
+                            window.firestore.where('eventId', '==', selectedEvent.id)
+                        )
+                    );
+                    const distList = [];
+                    querySnapshot.forEach((doc) => {
+                        distList.push({ id: doc.id, ...doc.data() });
+                    });
+                    setDistributions(distList);
+                } catch (error) {
+                    console.error('Error loading distributions:', error);
+                }
+            };
+
+            const handleFingerprintScan = (fp) => {
+                setIsScanning(false);
+                const user = allUsers.find(u => u.fingerprint === fp);
+                
+                if (!user) {
+                    alert('এই ফিঙ্গারপ্রিন্ট রেজিস্টার করা নেই!');
+                    return;
+                }
+
+                setScannedUser(user);
+                
+                // Calculate available collectors for this user
+                const collectors = canCollectFor(user);
+                setAvailableCollectors(collectors);
+            };
+
+            const confirmDistribution = async (collectForUsers) => {
+                if (!scannedUser || !selectedEvent || collectForUsers.length === 0) return;
+
+                try {
+                    for (const user of collectForUsers) {
+                        const tokenNumber = generateTokenNumber();
+                        await window.firestore.addDoc(window.firestore.collection(window.db, 'distributions'), {
+                            eventId: selectedEvent.id,
+                            userId: user.id,
+                            userName: user.name,
+                            userSerial: user.serialNumber,
+                            collectedBy: scannedUser.id,
+                            collectedByName: scannedUser.name,
+                            tokenNumber: tokenNumber,
+                            distributedAt: new Date().toISOString(),
+                            items: selectedEvent.items || []
+                        });
+                    }
+
+                    alert(`${collectForUsers.length} জনের জন্য বিতরণ সফল হয়েছে! টোকেন নম্বর তৈরি হয়েছে।`);
+                    setScannedUser(null);
+                    setAvailableCollectors([]);
+                    loadDistributions();
+                } catch (error) {
+                    console.error('Error confirming distribution:', error);
+                    alert('বিতরণে সমস্যা হয়েছে');
+                }
+            };
+
+            const canCollectFor = (user) => {
+                if (!user.familyMembers || user.familyMembers.length === 0) {
+                    const alreadyDistributed = distributions.find(d => d.userId === user.id);
+                    return alreadyDistributed ? [] : [user];
+                }
+                
+                const familyUsers = allUsers.filter(u => user.familyMembers.includes(u.id));
+                const availableUsers = [user, ...familyUsers].filter(u => 
+                    !distributions.find(d => d.userId === u.id)
+                );
+                
+                return availableUsers;
+            };
+
+            return (
+                <div className="max-w-6xl mx-auto">
+                    <div className="bg-white rounded-lg shadow-lg p-6">
+                        <div className="flex items-center justify-between mb-6">
+                            <h2 className="text-2xl font-bold text-gray-800">বিতরণ ব্যবস্থাপনা</h2>
+                            <button
+                                onClick={onBack}
+                                className="bg-gray-500 text-white px-4 py-2 rounded-lg hover:bg-gray-600"
+                            >
+                                ব্যাক
+                            </button>
+                        </div>
+
+                        <div className="mb-6">
+                            <label className="block text-sm font-medium text-gray-700 mb-2">
+                                ইভেন্ট নির্বাচন করুন
+                            </label>
+                            <select
+                                value={selectedEvent?.id || ''}
+                                onChange={(e) => setSelectedEvent(events.find(ev => ev.id === e.target.value) || null)}
+                                className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-red-500 focus:border-transparent"
+                            >
+                                <option value="">একটি ইভেন্ট নির্বাচন করুন</option>
+                                {events.map(event => (
+                                    <option key={event.id} value={event.id}>
+                                        {event.name} - {event.date}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+
+                        {selectedEvent && (
+                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                                <div>
+                                    <div className="mb-6">
+                                        <h3 className="text-lg font-semibold text-gray-800 mb-4">
+                                            ফিঙ্গারপ্রিন্ট স্ক্যান করুন
+                                        </h3>
+                                        <FingerprintScanner
+                                            onScan={handleFingerprintScan}
+                                            isScanning={isScanning}
+                                        />
+                                    </div>
+
+                                    {scannedUser && availableCollectors.length > 0 && (
+                                        <div className="bg-green-50 p-6 rounded-lg border-2 border-green-300">
+                                            <h4 className="text-lg font-semibold text-green-800 mb-4">
+                                                স্ক্যান সফল! নিচের ব্যক্তিদের জন্য বিতরণ করবেন?
+                                            </h4>
+                                            <div className="space-y-3 mb-4">
+                                                {availableCollectors.map(user => (
+                                                    <div key={user.id} className="flex items-center p-3 bg-white rounded border">
+                                                        <input
+                                                            type="checkbox"
+                                                            id={`collect-${user.id}`}
+                                                            defaultChecked={true}
+                                                            className="mr-3 h-4 w-4 text-green-600 focus:ring-green-500"
+                                                        />
+                                                        <label htmlFor={`collect-${user.id}`} className="flex-1">
+                                                            <div className="font-medium">{user.name}</div>
+                                                            <div className="text-sm text-gray-600">
+                                                                সিরিয়াল: {user.serialNumber}
+                                                                {user.id !== scannedUser.id && (
+                                                                    <span className="ml-2 text-blue-600">(পারিবারিক সদস্য)</span>
+                                                                )}
+                                                            </div>
+                                                        </label>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                            
+                                            <div className="flex gap-3">
+                                                <button
+                                                    onClick={() => {
+                                                        const checkedUsers = availableCollectors.filter((_, index) => {
+                                                            const checkbox = document.getElementById(`collect-${availableCollectors[index].id}`);
+                                                            return checkbox && checkbox.checked;
+                                                        });
+                                                        confirmDistribution(checkedUsers);
+                                                    }}
+                                                    className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700"
+                                                >
+                                                    বিতরণ নিশ্চিত করুন
+                                                </button>
+                                                <button
+                                                    onClick={() => {
+                                                        setScannedUser(null);
+                                                        setAvailableCollectors([]);
+                                                    }}
+                                                    className="bg-gray-500 text-white px-6 py-2 rounded-lg hover:bg-gray-600"
+                                                >
+                                                    বাতিল
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {scannedUser && availableCollectors.length === 0 && (
+                                        <div className="bg-red-50 p-6 rounded-lg border-2 border-red-300">
+                                            <h4 className="text-lg font-semibold text-red-800 mb-2">
+                                                এই ব্যক্তি ইতিমধ্যে বিতরণ নিয়েছেন!
+                                            </h4>
+                                            <p className="text-red-700 mb-4">
+                                                {scannedUser.name} এবং তার পরিবারের সকলেই ইতিমধ্যে এই ইভেন্টের জিনিস নিয়েছেন।
+                                            </p>
+                                            <button
+                                                onClick={() => {
+                                                    setScannedUser(null);
+                                                    setAvailableCollectors([]);
+                                                }}
+                                                className="bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700"
+                                            >
+                                                ঠিক আছে
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div>
+                                    <h3 className="text-lg font-semibold text-gray-800 mb-4">
+                                        আজকের বিতরণ তালিকা ({distributions.length} জন)
+                                    </h3>
+                                    <div className="max-h-96 overflow-y-auto border rounded-lg p-4 bg-gray-50">
+                                        {distributions.length === 0 ? (
+                                            <p className="text-gray-500 text-center">আজ কোন বিতরণ হয়নি</p>
+                                        ) : (
+                                            distributions.map((dist, index) => (
+                                                <div key={dist.id} className="mb-3 p-3 bg-white rounded border">
+                                                    <div className="flex justify-between items-start mb-2">
+                                                        <div>
+                                                            <div className="font-medium">{dist.userName}</div>
+                                                            <div className="text-sm text-gray-600">
+                                                                সিরিয়াল: {dist.userSerial}
+                                                            </div>
+                                                            {dist.collectedBy !== dist.userId && (
+                                                                <div className="text-sm text-blue-600">
+                                                                    সংগ্রহকারী: {dist.collectedByName}
+                                                                </div>
+                                                            )}
+                                                            {dist.tokenNumber && (
+                                                                <div className="text-sm text-purple-600 font-semibold">
+                                                                    টোকেন: {dist.tokenNumber}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                        <div className="text-xs text-gray-500">
+                                                            {new Date(dist.distributedAt).toLocaleTimeString('bn-BD')}
+                                                        </div>
+                                                    </div>
+                                                    {dist.items && dist.items.length > 0 && (
+                                                        <div className="text-sm text-gray-600">
+                                                            <strong>আইটেম:</strong> {dist.items.map(item => `${item.name} (${item.quantity})`).join(', ')}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ))
+                                        )}
+                                    </div>
+
+                                    {selectedEvent.items && selectedEvent.items.length > 0 && (
+                                        <div className="mt-6 p-4 bg-blue-50 rounded-lg">
+                                            <h4 className="text-sm font-semibold text-blue-800 mb-2">
+                                                আজকের বিতরণ আইটেম:
+                                            </h4>
+                                            <ul className="text-sm text-blue-700">
+                                                {selectedEvent.items.map((item, index) => (
+                                                    <li key={index} className="flex justify-between">
+                                                        <span>{item.name}</span>
+                                                        <span>{item.quantity}</span>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // Reports Component
+        const Reports = ({ onBack }) => {
+            const [events, setEvents] = useState([]);
+            const [users, setUsers] = useState([]);
+            const [distributions, setDistributions] = useState([]);
+            const [selectedEvent, setSelectedEvent] = useState(null);
+            const [eventDistributions, setEventDistributions] = useState([]);
+
+            useEffect(() => {
+                loadData();
+            }, []);
+
+            useEffect(() => {
+                if (selectedEvent) {
+                    loadEventDistributions();
+                }
+            }, [selectedEvent]);
+
+            const loadData = async () => {
+                try {
+                    const [eventsSnapshot, usersSnapshot, distributionsSnapshot] = await Promise.all([
+                        window.firestore.getDocs(window.firestore.collection(window.db, 'events')),
+                        window.firestore.getDocs(window.firestore.collection(window.db, 'bihari_users')),
+                        window.firestore.getDocs(window.firestore.collection(window.db, 'distributions'))
+                    ]);
+
+                    const eventsList = [];
+                    eventsSnapshot.forEach((doc) => {
+                        eventsList.push({ id: doc.id, ...doc.data() });
+                    });
+
+                    const usersList = [];
+                    usersSnapshot.forEach((doc) => {
+                        usersList.push({ id: doc.id, ...doc.data() });
+                    });
+
+                    const distributionsList = [];
+                    distributionsSnapshot.forEach((doc) => {
+                        distributionsList.push({ id: doc.id, ...doc.data() });
+                    });
+
+                    setEvents(eventsList);
+                    setUsers(usersList);
+                    setDistributions(distributionsList);
+                } catch (error) {
+                    console.error('Error loading data:', error);
+                }
+            };
+
+            const loadEventDistributions = async () => {
+                try {
+                    const querySnapshot = await window.firestore.getDocs(
+                        window.firestore.query(
+                            window.firestore.collection(window.db, 'distributions'),
+                            window.firestore.where('eventId', '==', selectedEvent.id)
+                        )
+                    );
+                    const eventDists = [];
+                    querySnapshot.forEach((doc) => {
+                        eventDists.push({ id: doc.id, ...doc.data() });
+                    });
+                    // Sort by distributedAt in JavaScript
+                    eventDists.sort((a, b) => new Date(b.distributedAt) - new Date(a.distributedAt));
+                    setEventDistributions(eventDists);
+                } catch (error) {
+                    console.error('Error loading event distributions:', error);
+                }
+            };
+
+            const getEventDistributions = (eventId) => {
+                return distributions.filter(d => d.eventId === eventId);
+            };
+
+            const getUniqueRecipients = (eventId) => {
+                const eventDists = getEventDistributions(eventId);
+                return [...new Set(eventDists.map(d => d.userId))].length;
+            };
+
+            const exportEventReport = () => {
+                if (!selectedEvent || eventDistributions.length === 0) {
+                    alert('কোন ডেটা নেই!');
+                    return;
+                }
+
+                const csvData = eventDistributions.map(dist => ({
+                    'ক্রমিক': eventDistributions.indexOf(dist) + 1,
+                    'গ্রহীতার_নাম': dist.userName,
+                    'সিরিয়াল_নম্বর': dist.userSerial,
+                    'সংগ্রহকারী': dist.collectedBy === dist.userId ? 'নিজে' : dist.collectedByName,
+                    'টোকেন_নম্বর': dist.tokenNumber || 'N/A',
+                    'বিতরণের_সময়': new Date(dist.distributedAt).toLocaleString('bn-BD'),
+                    'আইটেম': dist.items?.map(item => `${item.name} (${item.quantity})`).join('; ') || 'N/A'
+                }));
+
+                exportToCSV(csvData, `${selectedEvent.name}_রিপোর্ট_${new Date().toLocaleDateString('bn-BD')}.csv`);
+            };
+
+            const printEventReport = () => {
+                if (!selectedEvent || eventDistributions.length === 0) {
+                    alert('কোন ডেটা নেই!');
+                    return;
+                }
+
+                const tableContent = `
+                    <h3>${selectedEvent.name} - বিতরণ রিপোর্ট</h3>
+                    <p><strong>ইভেন্ট তারিখ:</strong> ${selectedEvent.date}</p>
+                    <p><strong>মোট বিতরণ:</strong> ${eventDistributions.length} জন</p>
+                    <p><strong>অনন্য গ্রহীতা:</strong> ${[...new Set(eventDistributions.map(d => d.userId))].length} জন</p>
+                    
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>ক্রমিক</th>
+                                <th>গ্রহীতার নাম</th>
+                                <th>সিরিয়াল নম্বর</th>
+                                <th>সংগ্রহকারী</th>
+                                <th>টোকেন নম্বর</th>
+                                <th>বিতরণের সময়</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${eventDistributions.map((dist, index) => `
+                                <tr>
+                                    <td>${index + 1}</td>
+                                    <td>${dist.userName}</td>
+                                    <td>${dist.userSerial}</td>
+                                    <td>${dist.collectedBy === dist.userId ? 'নিজে' : dist.collectedByName}</td>
+                                    <td>${dist.tokenNumber || 'N/A'}</td>
+                                    <td>${new Date(dist.distributedAt).toLocaleString('bn-BD')}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                `;
+
+                printData(tableContent);
+            };
+
+            return (
+                <div className="max-w-6xl mx-auto">
+                    <div className="bg-white rounded-lg shadow-lg p-6">
+                        <div className="flex items-center justify-between mb-6">
+                            <h2 className="text-2xl font-bold text-gray-800">রিপোর্ট</h2>
+                            <button
+                                onClick={onBack}
+                                className="bg-gray-500 text-white px-4 py-2 rounded-lg hover:bg-gray-600"
+                            >
+                                ব্যাক
+                            </button>
+                        </div>
+
+                        {/* Summary Cards */}
+                        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+                            <div className="bg-blue-50 p-6 rounded-lg border border-blue-200">
+                                <h3 className="text-lg font-semibold text-blue-800">মোট ব্যক্তি</h3>
+                                <p className="text-3xl font-bold text-blue-600">{users.length}</p>
+                            </div>
+                            <div className="bg-green-50 p-6 rounded-lg border border-green-200">
+                                <h3 className="text-lg font-semibold text-green-800">মোট ইভেন্ট</h3>
+                                <p className="text-3xl font-bold text-green-600">{events.length}</p>
+                            </div>
+                            <div className="bg-yellow-50 p-6 rounded-lg border border-yellow-200">
+                                <h3 className="text-lg font-semibold text-yellow-800">সক্রিয় ইভেন্ট</h3>
+                                <p className="text-3xl font-bold text-yellow-600">
+                                    {events.filter(e => e.status === 'active').length}
+                                </p>
+                            </div>
+                            <div className="bg-purple-50 p-6 rounded-lg border border-purple-200">
+                                <h3 className="text-lg font-semibold text-purple-800">মোট বিতরণ</h3>
+                                <p className="text-3xl font-bold text-purple-600">{distributions.length}</p>
+                            </div>
+                        </div>
+
+                        {/* Event Selection and Report */}
+                        <div className="mb-8">
+                            <h3 className="text-xl font-semibold text-gray-800 mb-4">ইভেন্ট ভিত্তিক বিস্তারিত রিপোর্ট</h3>
+                            <div className="bg-white p-6 rounded-lg border">
+                                <div className="mb-4">
+                                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                                        ইভেন্ট নির্বাচন করুন
+                                    </label>
+                                    <select
+                                        value={selectedEvent?.id || ''}
+                                        onChange={(e) => setSelectedEvent(events.find(ev => ev.id === e.target.value) || null)}
+                                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    >
+                                        <option value="">একটি ইভেন্ট নির্বাচন করুন</option>
+                                        {events.map(event => (
+                                            <option key={event.id} value={event.id}>
+                                                {event.name} - {event.date}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                {selectedEvent && (
+                                    <div>
+                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                                            <div className="bg-blue-50 p-4 rounded-lg">
+                                                <h4 className="font-semibold text-blue-800">মোট বিতরণ</h4>
+                                                <p className="text-2xl font-bold text-blue-600">{eventDistributions.length}</p>
+                                            </div>
+                                            <div className="bg-green-50 p-4 rounded-lg">
+                                                <h4 className="font-semibold text-green-800">অনন্য গ্রহীতা</h4>
+                                                <p className="text-2xl font-bold text-green-600">
+                                                    {[...new Set(eventDistributions.map(d => d.userId))].length}
+                                                </p>
+                                            </div>
+                                            <div className="bg-purple-50 p-4 rounded-lg">
+                                                <h4 className="font-semibold text-purple-800">আইটেম প্রকার</h4>
+                                                <p className="text-2xl font-bold text-purple-600">
+                                                    {selectedEvent.items?.length || 0}
+                                                </p>
+                                            </div>
+                                        </div>
+
+                                        <div className="flex gap-3 mb-6">
+                                            <button
+                                                onClick={printEventReport}
+                                                className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 flex items-center gap-2"
+                                            >
+                                                প্রিন্ট করুন
+                                            </button>
+                                            <button
+                                                onClick={exportEventReport}
+                                                className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 flex items-center gap-2"
+                                            >
+                                                CSV ডাউনলোড
+                                            </button>
+                                        </div>
+
+                                        <div className="max-h-64 overflow-y-auto border rounded-lg">
+                                            <table className="w-full">
+                                                <thead className="bg-gray-100 sticky top-0">
+                                                    <tr>
+                                                        <th className="px-4 py-2 text-left">ক্রমিক</th>
+                                                        <th className="px-4 py-2 text-left">গ্রহীতা</th>
+                                                        <th className="px-4 py-2 text-left">সংগ্রহকারী</th>
+                                                        <th className="px-4 py-2 text-left">টোকেন</th>
+                                                        <th className="px-4 py-2 text-left">সময়</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {eventDistributions.map((dist, index) => (
+                                                        <tr key={dist.id} className="border-b hover:bg-gray-50">
+                                                            <td className="px-4 py-2">{index + 1}</td>
+                                                            <td className="px-4 py-2">
+                                                                <div>{dist.userName}</div>
+                                                                <div className="text-sm text-gray-600">#{dist.userSerial}</div>
+                                                            </td>
+                                                            <td className="px-4 py-2">
+                                                                {dist.collectedBy === dist.userId ? 'নিজে' : dist.collectedByName}
+                                                            </td>
+                                                            <td className="px-4 py-2">
+                                                                <span className="bg-purple-100 text-purple-800 px-2 py-1 rounded text-sm">
+                                                                    {dist.tokenNumber || 'N/A'}
+                                                                </span>
+                                                            </td>
+                                                            <td className="px-4 py-2 text-sm">
+                                                                {new Date(dist.distributedAt).toLocaleString('bn-BD')}
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Event-wise Reports */}
+                        <div className="mb-8">
+                            <h3 className="text-xl font-semibold text-gray-800 mb-4">ইভেন্ট ভিত্তিক রিপোর্ট</h3>
+                            <div className="overflow-x-auto">
+                                <table className="w-full border-collapse border border-gray-300">
+                                    <thead>
+                                        <tr className="bg-gray-100">
+                                            <th className="border border-gray-300 px-4 py-2 text-left">ইভেন্টের নাম</th>
+                                            <th className="border border-gray-300 px-4 py-2 text-left">তারিখ</th>
+                                            <th className="border border-gray-300 px-4 py-2 text-left">স্থিতি</th>
+                                            <th className="border border-gray-300 px-4 py-2 text-left">মোট বিতরণ</th>
+                                            <th className="border border-gray-300 px-4 py-2 text-left">অনন্য গ্রহীতা</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {events.map(event => (
+                                            <tr key={event.id} className="hover:bg-gray-50">
+                                                <td className="border border-gray-300 px-4 py-2">{event.name}</td>
+                                                <td className="border border-gray-300 px-4 py-2">{event.date}</td>
+                                                <td className="border border-gray-300 px-4 py-2">
+                                                    <span className={`px-2 py-1 text-xs rounded ${
+                                                        event.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-700'
+                                                    }`}>
+                                                        {event.status === 'active' ? 'সক্রিয়' : 'নিষ্ক্রিয়'}
+                                                    </span>
+                                                </td>
+                                                <td className="border border-gray-300 px-4 py-2">
+                                                    {getEventDistributions(event.id).length}
+                                                </td>
+                                                <td className="border border-gray-300 px-4 py-2">
+                                                    {getUniqueRecipients(event.id)}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        {/* Recent Distributions */}
+                        <div>
+                            <h3 className="text-xl font-semibold text-gray-800 mb-4">সাম্প্রতিক বিতরণ</h3>
+                            <div className="max-h-64 overflow-y-auto border rounded-lg">
+                                <table className="w-full">
+                                    <thead className="bg-gray-100 sticky top-0">
+                                        <tr>
+                                            <th className="px-4 py-2 text-left">গ্রহীতা</th>
+                                            <th className="px-4 py-2 text-left">ইভেন্ট</th>
+                                            <th className="px-4 py-2 text-left">সংগ্রহকারী</th>
+                                            <th className="px-4 py-2 text-left">সময়</th>
+                                            <th className="px-4 py-2 text-left">টোকেন</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {distributions
+                                            .sort((a, b) => new Date(b.distributedAt) - new Date(a.distributedAt))
+                                            .slice(0, 20)
+                                            .map(dist => {
+                                                const event = events.find(e => e.id === dist.eventId);
+                                                return (
+                                                    <tr key={dist.id} className="border-b hover:bg-gray-50">
+                                                        <td className="px-4 py-2">
+                                                            <div>{dist.userName}</div>
+                                                            <div className="text-sm text-gray-600">#{dist.userSerial}</div>
+                                                        </td>
+                                                        <td className="px-4 py-2">{event?.name || 'Unknown'}</td>
+                                                        <td className="px-4 py-2">
+                                                            {dist.collectedBy === dist.userId ? 'নিজে' : dist.collectedByName}
+                                                        </td>
+                                                        <td className="px-4 py-2 text-sm">
+                                                            {new Date(dist.distributedAt).toLocaleString('bn-BD')}
+                                                        </td>
+                                                        <td className="px-4 py-2">
+                                                            <span className="bg-purple-100 text-purple-800 px-2 py-1 rounded text-sm">
+                                                                {dist.tokenNumber || 'N/A'}
+                                                            </span>
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Main App Component
+        const App = () => {
+            const [currentPage, setCurrentPage] = useState('home');
+            const [activeEvents, setActiveEvents] = useState([]);
+
+            useEffect(() => {
+                if (currentPage === 'home') {
+                    loadActiveEvents();
+                }
+            }, [currentPage]);
+
+            const loadActiveEvents = async () => {
+                try {
+                    const querySnapshot = await window.firestore.getDocs(window.firestore.collection(window.db, 'events'));
+                    const eventsList = [];
+                    querySnapshot.forEach((doc) => {
+                        const eventData = { id: doc.id, ...doc.data() };
+                        if (eventData.status === 'active') {
+                            eventsList.push(eventData);
+                        }
+                    });
+                    // Sort by createdAt in JavaScript
+                    eventsList.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+                    setActiveEvents(eventsList);
+                } catch (error) {
+                    console.error('Error loading active events:', error);
+                }
+            };
+
+            const renderPage = () => {
+                switch (currentPage) {
+                    case 'registration':
+                        return <Registration onBack={() => setCurrentPage('home')} />;
+                    case 'events':
+                        return <EventManagement onBack={() => setCurrentPage('home')} />;
+                    case 'distribution':
+                        return <Distribution onBack={() => setCurrentPage('home')} />;
+                    case 'reports':
+                        return <Reports onBack={() => setCurrentPage('home')} />;
+                    default:
+                        return (
+                            <div className="max-w-6xl mx-auto">
+                                <div className="gradient-bg text-white p-8 rounded-lg shadow-lg mb-8">
+                                    <div className="flex items-center justify-between mb-6">
+                                        <div className="flex-shrink-0">
+                                            <div className="w-20 h-20 bg-white rounded-full flex items-center justify-center shadow-lg">
+                                                <div className="w-16 h-16 rounded-full border-4 border-green-600 flex items-center justify-center bg-white">
+                                                    <div className="text-red-500 text-2xl font-bold">🌙</div>
+                                                </div>
+                                            </div>
+                                            <p className="text-xs text-center mt-2 opacity-90">BDRCS</p>
+                                        </div>
+                                        {/* Center Content */}
+                                        <div className="text-center flex-1">
+                                            <h1 className="text-4xl font-bold mb-4">
+                                                Bangladesh Red Crescent Society
+                                            </h1>
+                                            <p className="text-xl mb-4">বিহারি সম্প্রদায়ের জন্য বিতরণ ব্যবস্থাপনা সিস্টেম</p>
+                                            <p className="text-lg opacity-90">
+                                                ডিজিটাল প্রযুক্তি দিয়ে স্বচ্ছ ও দক্ষ সেবা প্রদান
+                                            </p>
+                                        </div>
+
+                                        {/* IFRC Logo */}
+                                        <div className="flex-shrink-0">
+                                            <div className="w-20 h-20 bg-white rounded-lg flex items-center justify-center shadow-lg">
+                                                <div className="flex items-center">
+                                                    <div className="text-red-500 text-lg mr-1">✚</div>
+                                                    <div className="text-red-500 text-lg">🌙</div>
+                                                </div>
+                                            </div>
+                                            <p className="text-xs text-center mt-2 opacity-90">IFRC</p>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Active Events Section */}
+                                <div className="bg-white rounded-lg shadow-lg p-6 mb-8">
+                                    <h2 className="text-2xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+                                        চলমান ইভেন্ট সমূহ
+                                    </h2>
+                                    {activeEvents.length === 0 ? (
+                                        <div className="text-center py-8">
+                                            <p className="text-gray-500 text-lg">এই মুহূর্তে কোন সক্রিয় ইভেন্ট নেই</p>
+                                            <button
+                                                onClick={() => setCurrentPage('events')}
+                                                className="mt-4 bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700"
+                                            >
+                                                নতুন ইভেন্ট তৈরি করুন
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                            {activeEvents.map(event => (
+                                                <div key={event.id} className="border rounded-lg p-4 hover:shadow-md transition-shadow">
+                                                    <div className="flex items-center justify-between mb-2">
+                                                        <h3 className="font-semibold text-lg text-gray-800">{event.name}</h3>
+                                                        <span className="bg-green-100 text-green-800 px-2 py-1 rounded text-sm">
+                                                            সক্রিয়
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-gray-600 mb-2">{event.date}</p>
+                                                    <p className="text-gray-600 text-sm mb-3">{event.description}</p>
+                                                    {event.items && event.items.length > 0 && (
+                                                        <div className="mb-3">
+                                                            <h4 className="text-sm font-semibold text-gray-700 mb-1">আইটেম সমূহ:</h4>
+                                                            <div className="flex flex-wrap gap-1">
+                                                                {event.items.slice(0, 3).map((item, index) => (
+                                                                    <span key={index} className="bg-blue-100 text-blue-800 px-2 py-1 rounded text-xs">
+                                                                        {item.name}
+                                                                    </span>
+                                                                ))}
+                                                                {event.items.length > 3 && (
+                                                                    <span className="bg-gray-100 text-gray-600 px-2 py-1 rounded text-xs">
+                                                                        +{event.items.length - 3} আরো
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                    <button
+                                                        onClick={() => setCurrentPage('distribution')}
+                                                        className="w-full bg-red-600 text-white py-2 rounded-lg hover:bg-red-700 text-sm"
+                                                    >
+                                                        বিতরণ শুরু করুন
+                                                    </button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Main Navigation Cards */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                                    <button
+                                        onClick={() => setCurrentPage('registration')}
+                                        className="bg-white p-6 rounded-lg shadow-lg hover:shadow-xl transition-shadow border-l-4 border-blue-500"
+                                    >
+                                        <div className="text-4xl mb-4">👤</div>
+                                        <h3 className="text-xl font-semibold text-gray-800 mb-2">রেজিস্ট্রেশন</h3>
+                                        <p className="text-gray-600">নতুন বিহারি ব্যক্তি রেজিস্টার করুন</p>
+                                    </button>
+
+                                    <button
+                                        onClick={() => setCurrentPage('events')}
+                                        className="bg-white p-6 rounded-lg shadow-lg hover:shadow-xl transition-shadow border-l-4 border-green-500"
+                                    >
+                                        <div className="text-4xl mb-4">📅</div>
+                                        <h3 className="text-xl font-semibold text-gray-800 mb-2">ইভেন্ট ব্যবস্থাপনা</h3>
+                                        <p className="text-gray-600">নতুন বিতরণ ইভেন্ট তৈরি ও পরিচালনা করুন</p>
+                                    </button>
+
+                                    <button
+                                        onClick={() => setCurrentPage('distribution')}
+                                        className="bg-white p-6 rounded-lg shadow-lg hover:shadow-xl transition-shadow border-l-4 border-red-500"
+                                    >
+                                        <div className="text-4xl mb-4">📦</div>
+                                        <h3 className="text-xl font-semibold text-gray-800 mb-2">বিতরণ</h3>
+                                        <p className="text-gray-600">ফিঙ্গারপ্রিন্ট দিয়ে জিনিস বিতরণ করুন</p>
+                                    </button>
+
+                                    <button
+                                        onClick={() => setCurrentPage('reports')}
+                                        className="bg-white p-6 rounded-lg shadow-lg hover:shadow-xl transition-shadow border-l-4 border-purple-500"
+                                    >
+                                        <div className="text-4xl mb-4">📊</div>
+                                        <h3 className="text-xl font-semibold text-gray-800 mb-2">রিপোর্ট</h3>
+                                        <p className="text-gray-600">বিতরণের রিপোর্ট ও পরিসংখ্যান দেখুন</p>
+                                    </button>
+                                </div>
+                            </div>
+                        );
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-gray-100 py-8 px-4">
+                    {renderPage()}
+                </div>
+            );
+        };
+
+        // Render the App
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
